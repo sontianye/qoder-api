@@ -26,7 +26,7 @@ Expose Qoder's AI capabilities through an **Anthropic-compatible API**, enabling
 
 ```bash
 # 1. Clone and install
-git clone https://github.com/yourusername/qoder-api.git
+git clone https://github.com/sontianye/qoder-api.git
 cd qoder-api
 uv sync --extra dev
 

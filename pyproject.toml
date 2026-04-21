@@ -41,9 +41,9 @@ dev = [
 qoder-api = "qoder_api.main:cli"
 
 [project.urls]
-Homepage = "https://github.com/yourusername/qoder-api"
-Repository = "https://github.com/yourusername/qoder-api"
-Issues = "https://github.com/yourusername/qoder-api/issues"
+Homepage = "https://github.com/sontianye/qoder-api"
+Repository = "https://github.com/sontianye/qoder-api"
+Issues = "https://github.com/sontianye/qoder-api/issues"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
