@@ -1,0 +1,16 @@
+services:
+  qoder-api:
+    build: .
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      - QODER_PERSONAL_ACCESS_TOKEN=${QODER_PERSONAL_ACCESS_TOKEN}
+      - QODERCLI_PATH=${QODERCLI_PATH:-qodercli}
+      - QODER_TIMEOUT=${QODER_TIMEOUT:-120}
+      - DEFAULT_MODEL_TIER=${DEFAULT_MODEL_TIER:-auto}
+      - API_KEY=${API_KEY}
+      - HOST=${HOST:-0.0.0.0}
+      - PORT=${PORT:-8000}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - MAX_CONVERSATION_TURNS=${MAX_CONVERSATION_TURNS:-20}
+    restart: unless-stopped
