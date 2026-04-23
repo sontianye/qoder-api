@@ -1,7 +1,7 @@
 """Tests for streaming state machine and SSE writer."""
 from __future__ import annotations
 
-from qoder_api.services.tool_parser import ResponseToolUseBlock
+from qoder_api.models.anthropic_types import ResponseToolUseBlock
 from qoder_api.streaming.state_machine import StreamState, feed_text, finalize
 from qoder_api.streaming import sse_writer
 
@@ -38,16 +38,22 @@ def test_state_machine_finalize() -> None:
 
 
 def test_state_machine_tool_use_transition() -> None:
+    from qoder_api.models.qoder_types import QoderContentItem
+    from qoder_api.streaming.state_machine import feed_function
+
     state = StreamState(model="claude-3-opus")
     # First some text
     events = feed_text(state, "Let me check ")
     assert any("text_delta" in e for e in events)
 
     # Then a tool_use block
-    events = feed_text(
-        state,
-        '<tool_use>{"type":"tool_use","id":"toolu_abc","name":"bash","input":{"command":"ls"}}</tool_use>',
+    function_item = QoderContentItem(
+        type="function",
+        id="toolu_abc",
+        name="bash",
+        input='{"command": "ls"}',
     )
+    events = feed_function(state, function_item)
     # Should have closed text block, started tool_use, sent input_json_delta, stopped tool_use
     assert any("content_block_stop" in e for e in events)
     assert any('"tool_use"' in e for e in events)
@@ -55,15 +61,20 @@ def test_state_machine_tool_use_transition() -> None:
 
 
 def test_state_machine_multiple_tools() -> None:
+    from qoder_api.models.qoder_types import QoderContentItem
+    from qoder_api.streaming.state_machine import feed_function
+
     state = StreamState(model="claude-3-opus")
     events = []
     events.extend(feed_text(state, "Starting "))
-    events.extend(feed_text(
-        state,
-        '<tool_use>{"name":"bash","input":{}}</tool_use>'
-        '<tool_use>{"name":"read","input":{}}</tool_use>',
-    ))
+
+    # Two function calls
+    func1 = QoderContentItem(type="function", name="bash", input="{}")
+    func2 = QoderContentItem(type="function", name="read", input="{}")
+    events.extend(feed_function(state, func1))
+    events.extend(feed_function(state, func2))
     events.extend(finalize(state))
+
     # Two tool_use blocks + final close
     starts = [e for e in events if "content_block_start" in e and '"tool_use"' in e]
     assert len(starts) == 2

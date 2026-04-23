@@ -15,6 +15,17 @@ class Settings(BaseSettings):
     default_model_tier: str = "auto"
     max_conversation_turns: int = 20
 
+    # NEW: Security controls
+    disallowed_tools: list[str] = [
+        "Bash", "Edit", "Write", "Read", "Glob", "Grep",
+    ]
+    max_turns: int = 1
+    max_concurrent_requests: int = 10
+
+    # NEW: Feature flags
+    enable_images: bool = False
+    enable_native_tools: bool = True
+
     # proxy auth (optional)
     api_key: str = ""
 

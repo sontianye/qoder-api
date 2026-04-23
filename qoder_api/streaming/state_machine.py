@@ -1,12 +1,13 @@
-"""Streaming state machine: manages text block <-> tool_use block transitions."""
+"""Streaming state machine for native function calling."""
 from __future__ import annotations
 
 import json
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
 
-from qoder_api.services.tool_parser import ToolCallAccumulator, ResponseToolUseBlock
+from qoder_api.models.anthropic_types import ResponseToolUseBlock
+from qoder_api.models.qoder_types import QoderContentItem
+from qoder_api.services.function_parser import parse_function_item
 from qoder_api.streaming import sse_writer
 
 
@@ -17,14 +18,9 @@ class StreamState:
     model: str = ""
     block_index: int = 0
     block_open: bool = False
-    block_type: str = "text"          # "text" | "tool_use"
-    accumulator: ToolCallAccumulator = field(default_factory=ToolCallAccumulator)
+    block_type: str = "text"
     input_tokens: int = 0
     output_tokens: int = 0
-
-    # Internal — buffer for the *current* text block so we can retroactively
-    # close it when a tool_use is detected inside accumulated text.
-    _pending_text: str = ""
 
 
 def _begin_text_block(state: StreamState) -> list[str]:
@@ -64,8 +60,6 @@ def _start_tool_use(state: StreamState, tool: ResponseToolUseBlock) -> list[str]
 def _finish_tool_use(state: StreamState, tool: ResponseToolUseBlock) -> list[str]:
     """Emit the JSON delta for the tool_use input and close the block."""
     events: list[str] = []
-    # Anthropic expects the *entire* JSON as a sequence of input_json_delta.
-    # We send it in one chunk for simplicity.
     json_text = json.dumps(tool.input, ensure_ascii=False, separators=(",", ":"))
     events.append(sse_writer.input_json_delta(state.block_index, json_text))
     events.extend(_close_block(state))
@@ -73,52 +67,42 @@ def _finish_tool_use(state: StreamState, tool: ResponseToolUseBlock) -> list[str
 
 
 def feed_text(state: StreamState, text: str) -> list[str]:
-    """Process a chunk of plain text from qodercli.
+    """Process a chunk of text from qodercli.
 
     Returns a list of SSE event strings to emit.
     """
     events: list[str] = []
 
-    # Feed into the accumulator first — it may detect complete tool calls
-    forward_text, new_tools = state.accumulator.feed(text)
-
-    if forward_text:
+    if text:
         if state.block_type != "text" or not state.block_open:
             events.extend(_close_block(state))
             events.extend(_begin_text_block(state))
-        events.append(sse_writer.text_delta(state.block_index, forward_text))
-        state._pending_text += forward_text
-
-    for tool in new_tools:
-        # A tool call was completed — close text block, emit tool_use block
-        if state.block_open and state.block_type == "text":
-            events.extend(_close_block(state))
-        events.extend(_start_tool_use(state, tool))
-        events.extend(_finish_tool_use(state, tool))
+        events.append(sse_writer.text_delta(state.block_index, text))
 
     return events
 
 
-def finalize(state: StreamState) -> list[str]:
-    """Drain any remaining accumulator buffer and close open blocks."""
+def feed_function(state: StreamState, item: QoderContentItem) -> list[str]:
+    """Process a function call item from qodercli.
+
+    Returns a list of SSE event strings to emit.
+    """
+    tool_call = parse_function_item(item)
+    if not tool_call:
+        return []
+
     events: list[str] = []
+    if state.block_open and state.block_type == "text":
+        events.extend(_close_block(state))
 
-    # Flush accumulator — may yield more tool calls
-    remaining_tools = state.accumulator.flush()
-    for tool in remaining_tools:
-        if state.block_open and state.block_type == "text":
-            events.extend(_close_block(state))
-        events.extend(_start_tool_use(state, tool))
-        events.extend(_finish_tool_use(state, tool))
+    events.extend(_start_tool_use(state, tool_call))
+    events.extend(_finish_tool_use(state, tool_call))
+    return events
 
-    # Forward any leftover plain text in the accumulator buffer
-    if state.accumulator._buffer and not state.accumulator.is_accumulating:
-        leftover = state.accumulator._buffer
-        if state.block_type != "text" or not state.block_open:
-            events.extend(_close_block(state))
-            events.extend(_begin_text_block(state))
-        events.append(sse_writer.text_delta(state.block_index, leftover))
 
+def finalize(state: StreamState) -> list[str]:
+    """Close any open blocks and end the stream."""
+    events: list[str] = []
     events.extend(_close_block(state))
     events.append(sse_writer.message_delta("end_turn"))
     events.append(sse_writer.message_stop())

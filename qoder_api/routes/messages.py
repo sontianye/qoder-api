@@ -18,11 +18,10 @@ from qoder_api.models.anthropic_types import (
     Usage,
 )
 from qoder_api.services.model_mapper import map_model
-from qoder_api.services.prompt_builder import build_prompt
-from qoder_api.services.tool_injector import inject_tools
-from qoder_api.services.tool_parser import parse_tool_calls
+from qoder_api.services.stream_json_builder import build_stream_json
+from qoder_api.services.function_parser import parse_function_item, extract_function_calls
 from qoder_api.services.qodercli import QoderTimeoutError, run_qodercli
-from qoder_api.streaming.state_machine import StreamState, feed_text, finalize
+from qoder_api.streaming.state_machine import StreamState, feed_text, feed_function, finalize
 from qoder_api.streaming import sse_writer
 
 logger = logging.getLogger(__name__)
@@ -56,40 +55,51 @@ async def _verify_api_key(
 
 async def _handle_non_streaming(request: AnthropicRequest) -> JSONResponse:
     model_tier = map_model(request.model)
-    prompt = build_prompt(request)
-    tool_block = inject_tools(request.tools)
-    if tool_block:
-        prompt = f"{prompt}\n\n{tool_block}"
+    messages = build_stream_json(request)
 
-    logger.debug("Running qodercli with tier=%s prompt_len=%d", model_tier, len(prompt))
+    logger.debug("Running qodercli with tier=%s messages=%d", model_tier, len(messages))
 
     text_parts: list[str] = []
+    tool_uses: list[ResponseToolUseBlock] = []
+
     try:
-        async for line in run_qodercli(prompt, model_tier):
-            # Prefer final result line; fall back to assistant lines if no result
-            if line.type == "result" and line.subtype == "success":
-                text_parts = []
+        async for line in run_qodercli(messages, model_tier):
+            # Collect text and functions from assistant messages
+            if line.type == "assistant" and line.subtype == "message":
                 for item in line.message.content:
                     if item.type == "text":
                         text_parts.append(item.text)
-            elif line.type == "assistant" and line.subtype == "message" and not text_parts:
-                for item in line.message.content:
-                    if item.type == "text":
-                        text_parts.append(item.text)
+                    elif item.type == "function":
+                        tool_call = parse_function_item(item)
+                        if tool_call:
+                            tool_uses.append(tool_call)
+            # Result line shouldn't override assistant content
+            elif line.type == "result" and line.subtype == "success":
+                if not text_parts and not tool_uses:  # Only use result if no assistant content
+                    for item in line.message.content:
+                        if item.type == "text":
+                            text_parts.append(item.text)
+                        elif item.type == "function":
+                            tool_call = parse_function_item(item)
+                            if tool_call:
+                                tool_uses.append(tool_call)
     except QoderTimeoutError as exc:
         return timeout_error(str(exc))
     except Exception as exc:
         logger.exception("qodercli failed")
         return internal_error(f"qodercli error: {exc}")
 
-    full_text = "".join(text_parts)
-    remaining_text, tool_uses = parse_tool_calls(full_text)
-
+    # Build response content
     content_blocks: list[ResponseTextBlock | ResponseToolUseBlock] = []
-    if remaining_text.strip():
-        content_blocks.append(ResponseTextBlock(text=remaining_text))
+    full_text = "".join(text_parts)
+    if full_text.strip():
+        content_blocks.append(ResponseTextBlock(text=full_text))
     for tool in tool_uses:
         content_blocks.append(tool)
+
+    # Calculate usage (rough estimate)
+    input_tokens = sum(len(str(m)) for m in messages) // 4
+    output_tokens = (len(full_text) + sum(len(str(t.input)) for t in tool_uses)) // 4
 
     response = AnthropicResponse(
         id=f"msg_{uuid.uuid4().hex[:12]}",
@@ -97,8 +107,8 @@ async def _handle_non_streaming(request: AnthropicRequest) -> JSONResponse:
         model=request.model,
         stop_reason="end_turn",
         usage=Usage(
-            input_tokens=len(prompt) // 4,
-            output_tokens=len(full_text) // 4,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
         ),
     )
     return JSONResponse(content=response.model_dump())
@@ -110,30 +120,30 @@ async def _handle_non_streaming(request: AnthropicRequest) -> JSONResponse:
 
 async def _stream_response(request: AnthropicRequest):
     model_tier = map_model(request.model)
-    prompt = build_prompt(request)
-    tool_block = inject_tools(request.tools)
-    if tool_block:
-        prompt = f"{prompt}\n\n{tool_block}"
+    messages = build_stream_json(request)
 
     state = StreamState(model=request.model)
+
+    # Estimate input tokens
+    input_tokens = sum(len(str(m)) for m in messages) // 4
 
     # Anthropic SSE preamble
     yield sse_writer.message_start(
         state.message_id,
         request.model,
-        usage_input_tokens=len(prompt) // 4,
+        usage_input_tokens=input_tokens,
     )
 
     try:
-        async for line in run_qodercli(prompt, model_tier):
+        async for line in run_qodercli(messages, model_tier):
             if line.type == "assistant" and line.subtype == "message":
-                text = ""
                 for item in line.message.content:
                     if item.type == "text":
-                        text += item.text
-                if text:
-                    for event_str in feed_text(state, text):
-                        yield event_str
+                        for event_str in feed_text(state, item.text):
+                            yield event_str
+                    elif item.type == "function":
+                        for event_str in feed_function(state, item):
+                            yield event_str
     except QoderTimeoutError:
         for event_str in finalize(state):
             yield event_str

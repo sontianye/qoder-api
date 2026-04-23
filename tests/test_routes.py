@@ -64,9 +64,20 @@ def test_messages_non_streaming(client, mock_qodercli) -> None:
 
 
 def test_messages_with_tool_call(client, mock_qodercli) -> None:
+    from qoder_api.models.qoder_types import QoderLine, QoderMessage, QoderContentItem
+
     async def _fake(*args, **kwargs):
-        yield _make_qoder_line(
-            '<tool_use>{"type":"tool_use","id":"toolu_abc","name":"bash","input":{"command":"ls"}}</tool_use>'
+        yield QoderLine(
+            type="assistant",
+            subtype="message",
+            message=QoderMessage(
+                content=[QoderContentItem(
+                    type="function",
+                    id="toolu_abc",
+                    name="bash",
+                    input='{"command": "ls"}',
+                )],
+            ),
         )
 
     mock_qodercli.side_effect = _fake

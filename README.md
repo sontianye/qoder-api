@@ -71,9 +71,17 @@ claude
 | `QODER_PERSONAL_ACCESS_TOKEN` | — | **Required** qodercli auth token |
 | `QODERCLI_PATH` | `qodercli` | qodercli binary path |
 | `QODER_TIMEOUT` | `120` | Request timeout (seconds) |
+| `DEFAULT_MODEL_TIER` | `auto` | Default model tier |
+| `MAX_CONVERSATION_TURNS` | `20` | Conversation history limit |
+| `DISALLOWED_TOOLS` | `Bash,Edit,Write,...` | Blocked qodercli tools (security) |
+| `MAX_TURNS` | `1` | Max agent iterations (security) |
+| `MAX_CONCURRENT_REQUESTS` | `10` | Concurrent request limit |
+| `ENABLE_IMAGES` | `false` | Experimental image support |
+| `ENABLE_NATIVE_TOOLS` | `true` | Use native function calling |
 | `API_KEY` | — | Optional proxy API key |
 | `HOST` | `0.0.0.0` | Bind address |
 | `PORT` | `8000` | Listen port |
+| `LOG_LEVEL` | `INFO` | Logging level |
 
 See [`.env.example`](.env.example) for all options.
 
